@@ -11,11 +11,12 @@
 #include <vector>
 
 #include "../include/InputQueue.hpp"
+#include "Collisions.hpp"
 #include "Config.hpp"
 #include "Physics.hpp"
 #include "Prelude.hpp"
 #include "SIPlayerObject.hpp"
-#include "SplitTick.hpp"
+#include "Watermark.hpp"
 
 using namespace subtickinputs;
 
@@ -28,7 +29,7 @@ namespace {
 		float m_timeWarp;
 		float m_timeScale;	 // what cocos scaled this frame's dt by, timeWarp * game speed
 		int m_tickIndex = 0; // ticks already run this frame (or this re-run), not since the level started
-		std::optional<double> m_lastTickEnd; // where the last tick ended, carried into a timewarp re-run
+		std::optional<double> m_lastTickEnd = std::nullopt; // where the last tick ended, carried into a timewarp re-run
 	};
 
 	// one tick's timing, for placing inputs within it and for the player physics
@@ -133,7 +134,8 @@ namespace {
 			}
 
 			double frameSpan = frameInfo.m_realEnd - frameInfo.m_realStart;
-			double tickDuration = (frameSpan > 0.0 && tickCount.has_value()) ? frameSpan / *tickCount : realDt;
+			bool canUseFrameSpan = frameSpan > 0.0 && tickCount.has_value();
+			double tickDuration = canUseFrameSpan ? frameSpan / *tickCount : realDt;
 			double tickStart = frameInfo.m_realStart + (frameInfo.m_tickIndex * tickDuration);
 
 			return {
@@ -170,6 +172,30 @@ namespace {
 
 static void processInputs(float dt, bool processEntireQueue);
 
+// applies the velocity correction carried over from the last tick before anything reads it
+// unless something else changed the velocity since the prediction was calculated
+static void applyCarriedVelocity(PlayerObject* player) {
+	if (!player) return;
+
+	auto& playerFields = static_cast<SIPlayerObject*>(player)->m_fields;
+	double& yVelAdjustment = playerFields->m_yVelAdjustment;
+	if (yVelAdjustment == 0.0) return;
+
+	constexpr double TOLERANCE = 1e-6;
+	double predictedYVel = playerFields->m_predictedYVel;
+	double actualYVel = player->m_yVelocity;
+
+	bool matchesPrediction = std::abs(actualYVel - predictedYVel) < TOLERANCE;
+	if (matchesPrediction) player->m_yVelocity = physics::roundVelocity(actualYVel + yVelAdjustment);
+
+	if (config::debugModeEnabled) {
+		log::debug("{} m_yVelAdjustment: {}, predicted velocity: {}, actual velocity: {}",
+			matchesPrediction ? "applied" : "dropped", yVelAdjustment, predictedYVel, actualYVel);
+	}
+
+	yVelAdjustment = 0.0;
+}
+
 class $modify(GJBaseGameLayer) {
 	static void onModify(auto& self) {
 		(void) self.setHookPriority("GJBaseGameLayer::processQueuedButtons", Priority::Replace);
@@ -178,6 +204,13 @@ class $modify(GJBaseGameLayer) {
 	// the main thing
 	void processQueuedButtons(float dt, bool clearInputQueue) {
 		if (useVanilla() || dt <= 0.0f) {
+			// a correction left over from before a pause or focus loss still belongs to the next tick
+			auto* playLayer = PlayLayer::get();
+			if (dt > 0.0f && config::modEnabled && playLayer) {
+				applyCarriedVelocity(playLayer->m_player1);
+				if (playLayer->m_gameState.m_isDualMode) applyCarriedVelocity(playLayer->m_player2);
+			}
+
 			GJBaseGameLayer::processQueuedButtons(dt, clearInputQueue);
 			return;
 		}
@@ -227,7 +260,8 @@ class $modify(PlayLayer) {
 
 		if (config::modEnabled) config::applyClickSettings(this);
 
-		s_pendingSplitInputs.clear();
+		s_usedSubtickInputs = false;
+		s_usedVelocityUnrounding = false;
 
 		for (PlayerObject* player : {this->m_player1, this->m_player2}) {
 			if (!player) continue;
@@ -235,8 +269,6 @@ class $modify(PlayLayer) {
 			auto& playerFields = static_cast<SIPlayerObject*>(player)->m_fields;
 			playerFields->m_yVelAdjustment = 0.0;
 			playerFields->m_yDispAdjustment = 0.0;
-			playerFields->m_skipNextUpdate = false;
-			playerFields->m_didSplit = false;
 		}
 	}
 };
@@ -255,8 +287,8 @@ namespace {
 		float m_physicsDt; // what PlayerObject::update receives
 		float m_scaledDt;  // what PlayerObject::update passes to updateJump
 
-		double m_adjustedYDisp = 0.0;
-		double m_accurateVel = 0.0; // y velocity at m_lastRatio, as if inputs happened mid-tick
+		double m_accurateVel = 0.0;	  // y velocity at m_lastRatio, as if inputs happened mid-tick
+		double m_accurateYDisp = 0.0; // y displacement up to m_lastRatio, same idea, includes collisions
 		double m_lastRatio = 0.0;
 
 		// captured right before each input
@@ -271,29 +303,12 @@ namespace {
 			  m_scaledDt(tickInfo.m_physicsDt * 0.9f) {
 			if (!m_player) return;
 
-			// apply the velocity correction carried over from last tick before anything reads it
-			// unless something else changed the velocity since the prediction was calculated
-			double& yVelAdjustment = m_playerFields->m_yVelAdjustment;
-			if (yVelAdjustment != 0.0) {
-				constexpr double TOLERANCE = 1e-6;
-				double predictedYVel = m_playerFields->m_predictedYVel;
-				double actualYVel = m_player->m_yVelocity;
-
-				bool matchesPrediction = std::abs(actualYVel - predictedYVel) < TOLERANCE;
-				// rounded again, so float noise from the addition doesn't stay in the velocity
-				if (matchesPrediction) {
-					m_player->m_yVelocity = physics::roundVelocity(m_player->m_yVelocity + yVelAdjustment);
-				}
-
-				if (config::debugModeEnabled) {
-					log::debug("{} m_yVelAdjustment: {}, predicted velocity: {}, actual velocity: {}",
-						matchesPrediction ? "applied" : "dropped", yVelAdjustment, predictedYVel, actualYVel);
-				}
-
-				yVelAdjustment = 0.0;
-			}
+			applyCarriedVelocity(m_player);
 
 			m_accurateVel = m_player->m_yVelocity;
+
+			m_playerFields->m_vanillaInputPos = m_player->getPosition();
+			m_playerFields->m_subtickInputPos = m_playerFields->m_vanillaInputPos;
 		}
 
 		void advanceToInput(double ratio) {
@@ -301,8 +316,24 @@ namespace {
 			m_preDisp = physics::getYDisplacement(m_player, m_scaledDt, m_physicsDt);
 			m_prePos = physics::getMovementAxisPos(m_player);
 
-			m_accurateVel =
-				physics::advanceYVelocity(m_player, m_accurateVel, m_scaledDt * (ratio - m_lastRatio), true);
+			double segment = ratio - m_lastRatio;
+			float segmentDt = static_cast<float>(m_scaledDt * segment);
+			float elapsedPhysicsDt = static_cast<float>(m_physicsDt * ratio);
+
+			m_accurateYDisp += segment * m_preDisp;
+
+			auto collidedYDisp =
+				collisions::getCollidedYDisplacement(m_player, m_accurateYDisp, segmentDt, elapsedPhysicsDt);
+			if (collidedYDisp) m_accurateYDisp = *collidedYDisp;
+
+			float xOffset = static_cast<float>(physics::getXDisplacement(m_player, elapsedPhysicsDt));
+			float yOffset = static_cast<float>(m_accurateYDisp);
+			CCPoint displacement = m_player->m_isSideways ? CCPoint(yOffset, xOffset) : CCPoint(xOffset, yOffset);
+
+			m_playerFields->m_vanillaInputPos = m_player->getPosition();
+			m_playerFields->m_subtickInputPos = m_playerFields->m_vanillaInputPos + displacement;
+
+			m_accurateVel = physics::advanceYVelocity(m_player, m_accurateVel, segmentDt, true);
 			m_lastRatio = ratio;
 
 			static_cast<SIPlayerObject*>(m_player)->beginTrackingYVel(m_accurateVel);
@@ -318,14 +349,7 @@ namespace {
 
 			// a teleport overwrites the position, so the movement from before the input doesn't count
 			bool teleported = physics::getMovementAxisPos(m_player) != m_prePos;
-
-			// both pre and postDisp represent displacement over a full tick, before and after applying the input
-			// after a teleport the corrections from earlier inputs in this tick don't count either
-			if (teleported) {
-				m_adjustedYDisp = -ratio * postDisp;
-			} else {
-				m_adjustedYDisp += ratio * (m_preDisp - postDisp);
-			}
+			if (teleported) m_accurateYDisp = 0.0;
 
 			m_accurateVel = static_cast<SIPlayerObject*>(m_player)->endTrackingYVel();
 
@@ -334,25 +358,34 @@ namespace {
 				log::debug(
 					"p{} preVel: {}, postVel: {}, preDisp: {}, postDisp: {}, teleported: {}, "
 					"physicsDt: {}, scaledDt: {}, rawRatio: {}, ratio: {}, inputSamplesPerTick: {}, "
-					"adjustedYDisp: {}, accurateVel: {}",
+					"accurateYDisp: {}, accurateVel: {}",
 					playerNumber, m_preVel, postVel, m_preDisp, postDisp, teleported, m_physicsDt, m_scaledDt, rawRatio,
-					ratio, inputSamplesPerTick, m_adjustedYDisp, m_accurateVel);
+					ratio, inputSamplesPerTick, m_accurateYDisp, m_accurateVel);
 			}
 		}
 
 		void computeAdjustments() {
-			m_playerFields->m_yDispAdjustment = m_adjustedYDisp;
+			// with no input partway through the tick, vanilla's tick is already right
+			// and recalculating it can round differently (e.g. with force blocks)
+			if (m_lastRatio <= 0.0) {
+				m_playerFields->m_yDispAdjustment = 0.0;
+				m_playerFields->m_yVelAdjustment = 0.0;
+				return;
+			}
 
+			double vanillaYDisp = physics::getYDisplacement(m_player, m_scaledDt, m_physicsDt);
+			m_accurateYDisp += (1.0 - m_lastRatio) * vanillaYDisp;
+			m_playerFields->m_yDispAdjustment = m_accurateYDisp - vanillaYDisp;
+
+			double vanillaYVel = physics::advanceYVelocity(m_player, m_player->m_yVelocity, m_scaledDt, false);
 			m_accurateVel = physics::advanceYVelocity(m_player, m_accurateVel, m_scaledDt * (1.0 - m_lastRatio), true);
-			double predictedVanillaVel = physics::advanceYVelocity(m_player, m_player->m_yVelocity, m_scaledDt, false);
-
 			double& yVelAdjustment = m_playerFields->m_yVelAdjustment;
-			yVelAdjustment = physics::roundVelocity(m_accurateVel) - predictedVanillaVel;
-			m_playerFields->m_predictedYVel = predictedVanillaVel;
+			yVelAdjustment = physics::roundVelocity(m_accurateVel) - vanillaYVel;
+			m_playerFields->m_predictedYVel = vanillaYVel;
 
 			bool logDebug = config::debugModeEnabled && yVelAdjustment != 0.0;
 			if (logDebug) {
-				log::debug("predicted vanilla velocity: {}", predictedVanillaVel);
+				log::debug("predicted vanilla velocity: {}", vanillaYVel);
 				log::debug("accurate velocity: {}", physics::roundVelocity(m_accurateVel));
 				log::debug("m_yVelAdjustment: {}", yVelAdjustment);
 			}
@@ -370,10 +403,6 @@ static void processInputs(float dt, bool processEntireQueue) {
 	double inputSamplesPerTick = config::inputHz * tickInfo.m_realDt; // realDt since input hz is realtime
 
 	bool isDual = playLayer->m_gameState.m_isDualMode;
-
-	// if at least one player is a wave, every input this tick is split (see player_tick.cpp),
-	// otherwise every input goes through the velocity/displacement adjustments below
-	bool splitThisTick = isSplittableWave(playLayer->m_player1) || (isDual && isSplittableWave(playLayer->m_player2));
 
 	auto* p1 = playLayer->m_player1;
 	auto* p2 = playLayer->m_player2;
@@ -400,12 +429,7 @@ static void processInputs(float dt, bool processEntireQueue) {
 		processedCount++;
 
 		double ratio = quantizeRatio(std::clamp(rawRatio, 0.0, 1.0), inputSamplesPerTick);
-
-		if (splitThisTick && ratio > 0.0) {
-			// this is processed in SIPlayerObject::update in player_tick.cpp
-			s_pendingSplitInputs.push_back({.m_command = input, .m_ratio = ratio});
-			continue;
-		}
+		if (ratio > 0.0) s_usedSubtickInputs = true;
 
 		for (auto& state : playerStates) {
 			if (state.m_player) {
@@ -429,6 +453,7 @@ static void processInputs(float dt, bool processEntireQueue) {
 }
 
 namespace subtickinputs::api {
+
 	Result<std::vector<PlayerButtonCommandWithRatio>> getInputQueueWithRatios(float dt) {
 		auto* playLayer = PlayLayer::get();
 		if (!playLayer) return Err("playlayer is null");
@@ -467,4 +492,5 @@ namespace subtickinputs::api {
 
 		return Ok();
 	}
+
 } // namespace subtickinputs::api

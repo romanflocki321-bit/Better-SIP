@@ -1,7 +1,21 @@
 # Changelog
 
+## unofficial changes on top of v1.0.0-prerelease.5
+
+- ticks without an input partway through are left exactly as vanilla computed them
+- the velocity correction of a click right before a pause or focus loss is no longer lost
+- the corrected velocity is rounded like any vanilla velocity
+
+## v1.0.0-prerelease.5
+
+- wave no longer uses tick splitting, it now goes through the same corrections as every other gamemode (the trail is still accurate dw)
+- fixed movement being slightly off when clicking or letting go during a head hit, e.g. a ship holding up into a ceiling of blocks (except for F blocks, they're still not supported yet)
+- added a small watermark in the top right of the end screen, showing if SIP and/or velocity unrounding (VU) were used
+
 ## v1.0.0-prerelease.4
 
+- fixed clicks on the ground sometimes doing nothing or giving a smaller jump
+- to fix that, the position correction now accounts for collisions with the floor, ceiling, and blocks (you guys actually don't realize how much this alone took, and it's not even finished 😭)
 - velocity corrections now account for speed limits, force blocks, and dashes
 - more accurate ship and ufo velocity corrections in some cases
 - the corrected velocity is no longer lost on swing clicks, ufo clicks, dual mode gravity flips, and teleport orbs with redirect or additive static force

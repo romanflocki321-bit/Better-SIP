@@ -36,7 +36,8 @@ namespace subtickinputs::physics {
 		// legacy version, this was the "playerIsFalling" of pre-2.2
 		if (player->m_isUpsideDown) return yVel > player->m_gravity + player->m_gravity;
 
-		float signedGravity = static_cast<float>(player->m_unkA99 ? -player->m_gravity : player->m_gravity);
+		float gravity = static_cast<float>(player->m_gravity);
+		float signedGravity = player->m_unkA99 ? -gravity : gravity;
 		return yVel < signedGravity + signedGravity;
 	}
 
@@ -90,8 +91,6 @@ namespace subtickinputs::physics {
 
 	// the gravity from updateJump, yVel is the velocity updateJump starts with
 	static float getGravityDelta(PlayerObject* player, double yVel, float scaledDt) {
-		if (player->m_isDart) return 0.0f;
-
 		if (player->m_isRobot && player->m_isRising && player->m_jumpBuffered && !player->m_touchedPad &&
 			player->m_accelerationOrSpeed < 1.5f) {
 			return 0.0f;
@@ -154,9 +153,10 @@ namespace subtickinputs::physics {
 		}
 
 		// gd checks if the velocity *before gravity* is already uncapped
-		if (player->m_isDart || isYVelocityUncapped(player, preGravityYVel)) return yVel;
+		if (isYVelocityUncapped(player, preGravityYVel)) return yVel;
 
-		float sizeScale = (player->m_vehicleSize != 1.0f && !player->m_isSwing) ? 0.85f : 1.0f;
+		bool usesMiniScale = player->m_vehicleSize != 1.0f && !player->m_isSwing;
+		float sizeScale = usesMiniScale ? 0.85f : 1.0f;
 		float modeScale = player->m_isSwing ? 1.0f : 0.8f;
 
 		double fallCap = modeScale * -8.0f / sizeScale;
@@ -216,6 +216,14 @@ namespace subtickinputs::physics {
 		return jumpYVel;
 	}
 
+	// the yvel updateJump sets for wave on every tick, which ignores the previous yvel
+	// this would probably break if the player is somehow in platformer while in wave
+	// but that's lowk on you if you doing that 😂
+	static double getWaveYVelocity(PlayerObject* player) {
+		int bufferMod = player->m_jumpBuffered ? 1 : -1;
+		return player->getCurrentXVelocity() * player->flipMod() * bufferMod;
+	}
+
 	// sip helpers
 
 	double advanceYVelocity(PlayerObject* player, double yVel, float scaledDt, bool isSubtickVelocity) {
@@ -227,9 +235,14 @@ namespace subtickinputs::physics {
 		};
 		// clang-format on
 
-		double preGravityYVel = yVel;
-		yVel = roundIfNeeded(yVel - getGravityDelta(player, preGravityYVel, scaledDt));
-		yVel = roundIfNeeded(applyYVelocityCaps(player, preGravityYVel, yVel));
+		if (player->m_isDart) {
+			yVel = roundIfNeeded(getWaveYVelocity(player));
+		} else {
+			double preGravityYVel = yVel;
+			yVel = roundIfNeeded(yVel - getGravityDelta(player, preGravityYVel, scaledDt));
+			yVel = roundIfNeeded(applyYVelocityCaps(player, preGravityYVel, yVel));
+		}
+
 		yVel = roundIfNeeded(yVel + getStateForceDelta(player, scaledDt));
 
 		// vanilla zeroes velocity in every tick spent dashing, so no time passing (scaledDt == 0) means nothing zeroed
@@ -237,6 +250,13 @@ namespace subtickinputs::physics {
 		if (player->m_isDashing && scaledDt > 0.0f) yVel = 0.0;
 
 		return yVel;
+	}
+
+	double getXDisplacement(PlayerObject* player, float physicsDt) {
+		if (player->m_isDead || player->m_isLocked) return 0.0;
+
+		double xOffset = player->getCurrentXVelocity() * physicsDt;
+		return (xOffset * player->reverseMod()) + player->m_reverseSyncStep;
 	}
 
 	double getYDisplacement(PlayerObject* player, float scaledDt, float physicsDt) {
