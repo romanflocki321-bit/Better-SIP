@@ -4,32 +4,29 @@
 
 Superb Input Precision lets your inputs register at a higher precision than vanilla's discrete ticks, while staying as close to vanilla physics as possible. Vanilla normally processes queued inputs for the tick all at once. This mod tracks where in the tick they should be, so your clicks land when you actually want them to.
 
+Unofficial version of Superb Input Precision, based on chizz's pre.5 with the newer code from the author's GitHub.
+
+My changes:
+
+Stable Timing (on by default, can be turned off in the mod settings): ticks have equal length, so that frame time variation doesn't shift clicks. A click made after the frame's last tick waits for the next one.
+A tick without a click partway through stays vanilla.
+The click's velocity correction is no longer lost after pausing or tabbing out.
+The corrected velocity is rounded like in vanilla.
+
 This build is Superb Input Precision v1.0.0-prerelease.5 by chizz (the unreleased code, commit 5ae08f8) with three small changes of mine. I haven't compiled or tested them.
 
-My changes (src/inputs.cpp):
+# Superb Input Precision (unofficial modified version)
 
-Ticks without a mid-tick click stay vanilla. The mod no longer recalculates them, which could cause tiny rounding differences, for example with force blocks.
-The click correction survives a pause or focus loss. If you clicked right before pausing or tabbing out, the velocity correction is now still applied.
-The corrected velocity is rounded like in vanilla. This removes tiny floating-point leftovers and should have almost no effect on gameplay.
+**Original mod by chizz:** https://github.com/ch-zzzy/Superb-Input-Precision
+Copyright (c) 2026 chizz, MIT License.
 
-I also added these changes to changelog.md.
-
-Already in chizz's pre.5 (not my work):
-
-Wave no longer uses tick splitting.
-Wave collisions are predicted.
-Movement is more accurate when you click or release during a head hit.
-A small SIP watermark appears on the end screen.
-
-Input latency is unchanged, and I can't promise that the wave lag is fixed.
+This is an unofficial modified version. It is not made, endorsed or supported by chizz.
+Please do not report bugs from this version to the original author.
+Report them here: https://github.com/romanflocki321-bit/Better-SIP/issues
 
 ## Credits
 
-- Thanks to syzzi for the original CBF idea, this was obviously heavily inspired by it. [CBF GitHub](https://github.com/theyareonit/Click-Between-Frames)
-
-- Thanks to alex/sinc0s for logo inspo and permission
-
-## Bugs/Questions
-
-I'm not an expert modder or coder, so don't be surprised if you find any bugs. Please leave a [bug report](https://github.com/ch-zzzy/Superb-Input-Precision/issues/new?template=bug-report.yml) if you have any issues.\
-For questions, [ask here](https://github.com/ch-zzzy/Superb-Input-Precision/discussions/new?category=q-a) instead.
+- chizz: the original Superb Input Precision
+- syzzi: the original Click Between Frames idea
+- alex/sinc0s: logo inspiration and permission to the original author
+- Includes code from Click Between Frames, Copyright (c) 2025 theyareonit, MIT License (see THIRD_PARTY_NOTICES.md)
