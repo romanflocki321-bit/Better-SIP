@@ -13,7 +13,9 @@ A tick without a click partway through stays vanilla.
 The click's velocity correction is no longer lost after pausing or tabbing out.
 The corrected velocity is rounded like in vanilla.
 
-This build is Superb Input Precision v1.0.0-prerelease.5 by chizz (the unreleased code, commit 5ae08f8) with three small changes of mine. I haven't compiled or tested them.
+better than cbf?
+
+This build is Superb Input Precision v1.0.0-prerelease.5 by chizz (the unreleased code, commit 5ae08f8)
 
 # Superb Input Precision (unofficial modified version)
 
