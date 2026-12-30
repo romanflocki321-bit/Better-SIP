@@ -45,6 +45,8 @@ $on_mod(Loaded) {
 
 	settingInit(config::instantInputsEnabled, "instant-inputs", [](bool val) { config::instantInputsEnabled = val; });
 
+	settingInit(config::stableTimingEnabled, "stable-timing", [](bool val) { config::stableTimingEnabled = val; });
+
 	settingInit(config::debugModeEnabled, "debug-mode", [](bool val) { config::debugModeEnabled = val; });
 
 	// might remove this someday for compatiblity and just check if velocity unrounding mod is enabled

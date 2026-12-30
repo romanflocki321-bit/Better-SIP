@@ -2,6 +2,7 @@
 
 ## unofficial changes on top of v1.0.0-prerelease.5
 
+- added Stable Timing: clicks are placed on a steady tick clock instead of stretching each frame across its ticks
 - ticks without an input partway through are left exactly as vanilla computed them
 - the velocity correction of a click right before a pause or focus loss is no longer lost
 - the corrected velocity is rounded like any vanilla velocity

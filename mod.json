@@ -49,6 +49,12 @@
 			"type": "bool",
 			"default": true
 		},
+		"stable-timing": {
+			"name": "Stable Timing",
+			"description": "Places clicks on a steady tick clock, so frame time jitter doesn't move them. Turn off to compare with the original timing.",
+			"type": "bool",
+			"default": true
+		},
 		"debug-mode": {
 			"type": "bool",
 			"default": false,

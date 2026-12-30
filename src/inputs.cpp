@@ -30,6 +30,7 @@ namespace {
 		float m_timeScale;	 // what cocos scaled this frame's dt by, timeWarp * game speed
 		int m_tickIndex = 0; // ticks already run this frame (or this re-run), not since the level started
 		std::optional<double> m_lastTickEnd = std::nullopt; // where the last tick ended, carried into a timewarp re-run
+		bool m_isAnchored = false; // the span comes from the steady tick clock (stable timing)
 	};
 
 	// one tick's timing, for placing inputs within it and for the player physics
@@ -38,6 +39,7 @@ namespace {
 		float m_physicsDt; // gametime, what PlayerObject::update gets
 		double m_start;	   // where the tick starts on the input timestamp clock
 		double m_end;	   // where it ends on that clock
+		bool m_canHold = false; // clicks from after the last tick may wait for the next one
 
 		double getDuration() const {
 			return m_end - m_start;
@@ -80,6 +82,9 @@ namespace {
 			if (isRerun) {
 				frameInfo.m_realStart = *m_outerFrame->m_lastTickEnd;
 				frameInfo.m_realEnd = m_outerFrame->m_realEnd;
+				frameInfo.m_isAnchored = m_outerFrame->m_isAnchored;
+			} else if (config::stableTimingEnabled && frameInfo.m_delta > 0.0) {
+				anchorToClock(frameInfo);
 			}
 
 			m_frameInfo = frameInfo;
@@ -91,6 +96,7 @@ namespace {
 			// remembered for a timewarp re-run, see beginFrame
 			auto tickInfo = getTickInfoFromFrame(*m_frameInfo, tickDt);
 			m_frameInfo->m_lastTickEnd = tickInfo.m_end;
+			m_lastRealDt = tickInfo.m_realDt;
 
 			m_frameInfo->m_tickIndex++;
 		}
@@ -113,6 +119,29 @@ namespace {
 		static inline std::optional<FrameInfo> m_frameInfo;
 		static inline std::optional<FrameInfo> m_outerFrame; // the frame a timewarp re-run continues from
 		static inline bool m_inFrameUpdate = false;
+
+		static inline std::optional<double> m_clockEnd; // real time the game ticks have covered so far
+		static inline double m_lastRealDt = 1.0 / 240.0;
+
+		// splitting the time since the last frame across the ticks stretches it differently every frame,
+		// so the same click can land at different points; instead every tick gets exactly its own length,
+		// one after another, on a clock kept at most one tick behind the frame's clock read
+		static void anchorToClock(FrameInfo& frameInfo) {
+			float timeScale = frameInfo.m_timeScale > 0.0f ? frameInfo.m_timeScale : frameInfo.m_timeWarp;
+			if (timeScale <= 0.0f) return;
+
+			double now = frameInfo.m_realEnd;
+			double span = frameInfo.m_delta / timeScale;
+			double end = m_clockEnd.has_value() ? *m_clockEnd + span : now;
+
+			// never ahead of real time, and a lag spike or pause resets the clock
+			end = std::clamp(end, now - std::min(span, m_lastRealDt), now);
+			m_clockEnd = end;
+
+			frameInfo.m_realStart = end - span;
+			frameInfo.m_realEnd = end;
+			frameInfo.m_isAnchored = true;
+		}
 
 		// tickDt is vanilla's frameDelta / timeWarp / tickCount cast to float
 		// which loses precision, still includes game speed, and isn't what the player physics use under timewarp
@@ -143,6 +172,7 @@ namespace {
 				.m_physicsDt = physicsDt,
 				.m_start = tickStart,
 				.m_end = tickStart + tickDuration,
+				.m_canHold = frameInfo.m_isAnchored && canUseFrameSpan,
 			};
 		}
 
@@ -171,6 +201,19 @@ namespace {
 } // namespace
 
 static void processInputs(float dt, bool processEntireQueue);
+
+// clicks from after a frame's last tick, waiting for the tick they belong to
+static std::vector<PlayerButtonCommand> s_heldInputs;
+
+// puts them back at the front of vanilla's queue
+static void releaseHeldInputs(PlayLayer* playLayer) {
+	if (s_heldInputs.empty()) return;
+
+	for (const auto& input : playLayer->m_queuedButtons) s_heldInputs.push_back(input);
+	playLayer->m_queuedButtons.clear();
+	for (const auto& input : s_heldInputs) playLayer->m_queuedButtons.push_back(input);
+	s_heldInputs.clear();
+}
 
 // applies the velocity correction carried over from the last tick before anything reads it
 // unless something else changed the velocity since the prediction was calculated
@@ -203,9 +246,13 @@ class $modify(GJBaseGameLayer) {
 
 	// the main thing
 	void processQueuedButtons(float dt, bool clearInputQueue) {
+		auto* playLayer = PlayLayer::get();
+		if (playLayer && static_cast<GJBaseGameLayer*>(playLayer) == static_cast<GJBaseGameLayer*>(this)) {
+			releaseHeldInputs(playLayer);
+		}
+
 		if (useVanilla() || dt <= 0.0f) {
 			// a correction left over from before a pause or focus loss still belongs to the next tick
-			auto* playLayer = PlayLayer::get();
 			if (dt > 0.0f && config::modEnabled && playLayer) {
 				applyCarriedVelocity(playLayer->m_player1);
 				if (playLayer->m_gameState.m_isDualMode) applyCarriedVelocity(playLayer->m_player2);
@@ -249,6 +296,7 @@ class $modify(GJBaseGameLayer) {
 
 class $modify(PlayLayer) {
 	bool init(GJGameLevel* level, bool dontCreateObjects) {
+		s_heldInputs.clear(); // nothing carries over from another level
 		if (!PlayLayer::init(level, dontCreateObjects)) return false;
 
 		if (config::modEnabled) config::applyClickSettings(this);
@@ -256,6 +304,7 @@ class $modify(PlayLayer) {
 	}
 
 	void resetLevel() {
+		releaseHeldInputs(this); // the reset treats them like any other queued click
 		PlayLayer::resetLevel();
 
 		if (config::modEnabled) config::applyClickSettings(this);
@@ -424,7 +473,13 @@ static void processInputs(float dt, bool processEntireQueue) {
 		double rawRatio = tickInfo.getRatioFromTimestamp(input.m_timestamp);
 
 		// past the end of this tick, so it belongs to a later one
-		if (!processEntireQueue && rawRatio >= 1.0) break;
+		if (rawRatio >= 1.0) {
+			if (!processEntireQueue) break;
+
+			// last tick of the frame: a click from just after it waits for the next tick
+			// instead of being squeezed onto the end of this one
+			if (tickInfo.m_canHold && rawRatio < 2.0) break;
+		}
 
 		processedCount++;
 
@@ -450,6 +505,12 @@ static void processInputs(float dt, bool processEntireQueue) {
 	}
 
 	inputQueue.erase(inputQueue.begin(), inputQueue.begin() + processedCount);
+
+	// kept here so nothing between frames can clear them
+	if (processEntireQueue) {
+		for (const auto& input : inputQueue) s_heldInputs.push_back(input);
+		inputQueue.clear();
+	}
 }
 
 namespace subtickinputs::api {

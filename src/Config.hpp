@@ -6,6 +6,7 @@ namespace subtickinputs::config {
 
 	inline double inputHz = 240.0;
 	inline bool instantInputsEnabled = false;
+	inline bool stableTimingEnabled = true;
 	inline bool velocityUnroundingEnabled = false;
 	inline bool modEnabled = false;
 	inline bool debugModeEnabled = false;
